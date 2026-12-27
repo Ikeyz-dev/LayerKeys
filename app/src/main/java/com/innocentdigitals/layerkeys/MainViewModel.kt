@@ -11,6 +11,7 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -98,6 +99,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
     var metroOn by mutableStateOf(false)
         private set
     val recordings = mutableStateListOf<String>()
+
+    // quick live mix: per-layer volume tweaks made on the Play screen (kept separately from the saved patch)
+    val mixOverrides = mutableStateMapOf<String, Float>()
+    var mixPatchId by mutableStateOf<String?>(null)
+        private set
+    private val mixPrefs = app.applicationContext.getSharedPreferences("mix", Context.MODE_PRIVATE)
     var libTab by mutableStateOf(0)
     var showSetup by mutableStateOf(false)
         private set
@@ -117,6 +124,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
 
     init {
         patches.addAll(patchStore.load())
+        if (patches.isNotEmpty()) persist()   // makes sure every layer has a stable id saved
+        loadMix()
         loadSetLists()
         performances.addAll(performanceStore.load())
         activePerformanceId = settingsStore.lastPerformanceId?.takeIf { id -> performances.any { it.id == id } } ?: performances.firstOrNull()?.id
@@ -250,7 +259,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
     // ---------------- patches ----------------
     fun activePatch(): Patch? = patches.firstOrNull { it.id == activePatchId }
 
-    private fun applyPatch(p: Patch?, smooth: Boolean) {
+    private fun applyPatch(patchIn: Patch?, smooth: Boolean) {
+        val p = patchIn?.let { withMix(it) }
         val req = ++patchRequest
         val maxV = settings.maxVoices
         viewModelScope.launch(engineDispatcher) {
@@ -275,8 +285,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
                 d.layers.forEach { AudioEngine.liveLayer(it); AudioEngine.liveSynth(it) }
                 AudioEngine.liveFx(d.fx)
             }
+            // re-send any live-mix volumes the player moved while the patch was being rebuilt
+            if (p != null && draft?.id != p.id) {
+                p.layers.forEach { l -> mixOverrides[l.id]?.let { v -> AudioEngine.liveLayer(l.copy(volume = v)) } }
+            }
             if (needsLoad) withContext(Dispatchers.Main) { loading = false }
         }
+    }
+
+    // ---------------- quick live mix ----------------
+    private fun withMix(p: Patch): Patch {
+        if (mixOverrides.isEmpty() || draft?.id == p.id) return p
+        return p.copy(layers = p.layers.map { l -> mixOverrides[l.id]?.let { l.copy(volume = it) } ?: l })
+    }
+
+    private fun loadMix() {
+        try {
+            val o = org.json.JSONObject(mixPrefs.getString("overrides", "{}") ?: "{}")
+            val ids = patches.flatMap { it.layers.map { l -> l.id } }.toSet()
+            for (k in o.keys()) if (k in ids) mixOverrides[k] = o.getDouble(k).toFloat()
+        } catch (e: Exception) { }
+    }
+
+    private fun saveMix() {
+        val o = org.json.JSONObject()
+        for ((k, v) in mixOverrides) o.put(k, v.toDouble())
+        mixPrefs.edit().putString("overrides", o.toString()).apply()
+    }
+
+    fun effectiveVolume(l: Layer): Float = mixOverrides[l.id] ?: l.volume
+
+    fun hasMix(patchId: String): Boolean =
+        patches.firstOrNull { it.id == patchId }?.layers?.any { mixOverrides.containsKey(it.id) } == true
+
+    /** Press and hold a tile: switch to that patch and open its live mixer. */
+    fun openMix(patchId: String) {
+        if (patches.none { it.id == patchId }) return
+        selectPatch(patchId)
+        mixPatchId = patchId
+    }
+
+    fun closeMix() { mixPatchId = null }
+
+    fun setMixVolume(layer: Layer, v: Float) {
+        val value = v.coerceIn(0f, 1.5f)
+        if (Math.abs(value - layer.volume) < 0.005f) mixOverrides.remove(layer.id) else mixOverrides[layer.id] = value
+        AudioEngine.liveLayer(layer.copy(volume = value))
+    }
+
+    fun commitMix() = saveMix()
+
+    /** Back to the volumes saved in the patch. */
+    fun resetMix(patchId: String) {
+        val pt = patches.firstOrNull { it.id == patchId } ?: return
+        pt.layers.forEach { mixOverrides.remove(it.id); AudioEngine.liveLayer(it) }
+        saveMix()
+        toast("Back to the saved mix")
+    }
+
+    /** Make the tweaked volumes the patch's saved volumes. */
+    fun saveMixToPatch(patchId: String) {
+        val i = patches.indexOfFirst { it.id == patchId }
+        if (i < 0) return
+        val pt = patches[i]
+        patches[i] = pt.copy(layers = pt.layers.map { l -> mixOverrides[l.id]?.let { l.copy(volume = it) } ?: l })
+        pt.layers.forEach { mixOverrides.remove(it.id) }
+        persist()
+        saveMix()
+        toast("Mix saved to the patch")
     }
 
     /** Performance switch: the previous patch's notes ring out instead of cutting off. */
@@ -323,6 +399,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
             patches.add(d)
             addTileToActive(d.id)
         }
+        d.layers.forEach { mixOverrides.remove(it.id) }
+        saveMix()
         persist()
         draft = null
         if (activePatchId == null) {
@@ -338,6 +416,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
     }
 
     fun deletePatch(id: String) {
+        patches.firstOrNull { it.id == id }?.layers?.forEach { mixOverrides.remove(it.id) }
+        saveMix()
         patches.removeAll { it.id == id }
         for (i in setLists.indices) {
             val sl = setLists[i]
@@ -1042,6 +1122,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app), MidiHandler.Liste
 
     fun switchMode(m: Int) {
         if (m == mode) return
+        mixPatchId = null
         mode = m
         settingsStore.lastMode = m
         perfCueIndex = -1

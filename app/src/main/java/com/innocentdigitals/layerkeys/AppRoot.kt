@@ -226,12 +226,13 @@ fun PerformScreen(vm: MainViewModel) {
         Spacer(Modifier.height(6.dp))
 
         if (vm.mode == 0) {
-            if (PlayerSession.tracks.isNotEmpty()) {
+            val mixing = vm.mixPatchId != null && !vm.locked
+            if (PlayerSession.tracks.isNotEmpty() && !mixing) {
                 MiniTransport(vm)
                 LiveSectionBar(vm, 96.dp)
                 Spacer(Modifier.height(6.dp))
             }
-            ScenarioArea(vm, Modifier.weight(1f))
+            if (mixing) MixPanel(vm, Modifier.weight(1f)) else ScenarioArea(vm, Modifier.weight(1f))
         } else {
             PerformanceArea(vm, Modifier.weight(1f))
         }
@@ -338,9 +339,15 @@ private fun TileGrid(vm: MainViewModel, sl: SetList) {
             if (patch != null) {
                 PatchTile(
                     name = patch.name,
-                    sub = "${patch.layers.size} layer" + if (patch.layers.size == 1) "" else "s",
+                    sub = "${patch.layers.size} layer" + (if (patch.layers.size == 1) "" else "s") + (if (vm.hasMix(patch.id)) " · mix edited" else ""),
                     colorIdx = t.color,
-                    active = patch.id == vm.activePatchId
+                    active = patch.id == vm.activePatchId,
+                    onLongPress = {
+                        if (!vm.locked) {
+                            view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                            vm.openMix(patch.id)
+                        }
+                    }
                 ) {
                     tap(view, vm.settings.haptics)
                     vm.selectPatch(patch.id)
@@ -351,10 +358,11 @@ private fun TileGrid(vm: MainViewModel, sl: SetList) {
 }
 
 @Composable
-fun PatchTile(name: String, sub: String, colorIdx: Int, active: Boolean, onClick: () -> Unit) {
+fun PatchTile(name: String, sub: String, colorIdx: Int, active: Boolean, onLongPress: () -> Unit = {}, onClick: () -> Unit) {
     val p = LocalLk.current
     var pressed by remember { mutableStateOf(false) }
     val click = rememberUpdatedState(onClick)
+    val longClick = rememberUpdatedState(onLongPress)
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, label = "tileScale")
     val custom = colorIdx in TILE_COLORS.indices
     val base = if (custom) Color(TILE_COLORS[colorIdx]) else p.surface
@@ -382,6 +390,7 @@ fun PatchTile(name: String, sub: String, colorIdx: Int, active: Boolean, onClick
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = { pressed = true; tryAwaitRelease(); pressed = false },
+                    onLongPress = { longClick.value() },
                     onTap = { click.value() }
                 )
             }

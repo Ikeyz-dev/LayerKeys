@@ -49,16 +49,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private fun typeColor(t: Int): Color = when (t) { 1 -> Color(0xFFE67E22); 2 -> Color(0xFF00A894); else -> Color(0xFF6C63FF) }
-private fun typeTag(t: Int): String = when (t) { 1 -> "SYNTH"; 2 -> "SAMPLER"; else -> "SF" }
+fun typeColor(t: Int): Color = when (t) { 1 -> Color(0xFFE67E22); 2 -> Color(0xFF00A894); else -> Color(0xFF6C63FF) }
+fun typeTag(t: Int): String = when (t) { 1 -> "SYNTH"; 2 -> "SAMPLER"; else -> "SF" }
 
 /** Vertical fader: touch or drag anywhere on it to set the level. */
 @Composable
-fun VFader(value: Float, max: Float, color: Color, onChange: (Float) -> Unit, onCommit: () -> Unit, modifier: Modifier = Modifier) {
+fun VFader(value: Float, max: Float, color: Color, onChange: (Float) -> Unit, onCommit: () -> Unit, modifier: Modifier = Modifier, height: Dp = 150.dp) {
     val p = LocalLk.current
     val change = rememberUpdatedState(onChange)
     val commit = rememberUpdatedState(onCommit)
@@ -66,7 +67,7 @@ fun VFader(value: Float, max: Float, color: Color, onChange: (Float) -> Unit, on
     Box(
         modifier
             .width(40.dp)
-            .height(150.dp)
+            .height(height)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { off -> change.value(((1f - off.y / size.height).coerceIn(0f, 1f)) * max) },
